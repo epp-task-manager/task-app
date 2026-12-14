@@ -9,6 +9,7 @@
  *   listModels()      Lists the Gemini models your key can use (useful if a model is retired).
  *   nightlyJob()      What the 02:00 trigger runs (backup + remove expired sessions). Safe to run by hand.
  *   archiveJob()      What the hourly trigger runs: files approved tasks in Drive. Safe to run by hand.
+ *   notesJob()        What the Sunday 23:00 trigger runs: finished notes (My notes tab) go to the person's Drive folder and leave the live sheet. Safe to run by hand.
  *   setupPush()       ONE TIME: makes the keys for notifications to phones. Then installTriggers() adds the 07:00 morning summary (morningJob).
  *
  * Before setup(), add these Script properties (Project Settings > Script properties):
@@ -67,11 +68,12 @@ function generatePassword_() {
 }
 
 function installTriggers() {
-  ScriptApp.getProjectTriggers().forEach(function (t) { if (['nightlyJob', 'archiveJob', 'archiveJobMore', 'morningJob', 'alertJob'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t); });
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (['nightlyJob', 'archiveJob', 'archiveJobMore', 'morningJob', 'alertJob', 'notesJob'].indexOf(t.getHandlerFunction()) >= 0) ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('nightlyJob').timeBased().everyDays(1).atHour(2).create();
   ScriptApp.newTrigger('archiveJob').timeBased().everyHours(1).create();
   ScriptApp.newTrigger('morningJob').timeBased().everyDays(1).atHour(7).create();
   ScriptApp.newTrigger('alertJob').timeBased().everyMinutes(1).create();
+  ScriptApp.newTrigger('notesJob').timeBased().onWeekDay(ScriptApp.WeekDay.SUNDAY).atHour(23).create();
   Logger.log('Scheduled: backups and clean-up about 02:00, the morning summary notification about 07:00, the filing of approved tasks in Drive every hour, and the delivery of waiting alerts every minute (script time zone: ' + Session.getScriptTimeZone() + ').');
 }
 
@@ -97,6 +99,12 @@ function archiveJob() {
     ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'archiveJobMore') ScriptApp.deleteTrigger(t); });
     ScriptApp.newTrigger('archiveJobMore').timeBased().after(60 * 1000).create();
   }
+}
+// Every Sunday about 23:00: the notes people marked as done (My notes tab) are written to a zip in their own Drive folder and removed from the live sheet. A person whose
+// zip fails keeps every note; the reason is in the audit log (notes.archive.failed) and the next run tries again. Safe to run by hand at any time.
+function notesJob() {
+  const out = getCore_().archiveNotes();
+  if (out.people || out.failed) Logger.log('Notes moved to Drive: ' + JSON.stringify(out));
 }
 // Every morning about 07:00: one notification per person with what is late, due today and waiting for approval (nothing for a person with nothing to say).
 function morningJob() {
@@ -566,12 +574,13 @@ function simPlan_(roster, anchor, cal) {
   const kindOf = function (lvl) { return lvl <= 1 ? 'exec' : lvl === 2 ? 'ops' : 'field'; };
   const perWeek = { exec: 1.3, ops: 2.8, field: 3.7 }, maxPeople = { exec: 1, ops: 2, field: 3 };
   const backOffSunday = function (ms) { return cal.weekday(ms + 12 * H) === 7 ? ms - DAY : ms; };
+  const days = Math.max(14, Math.min(91, Number(anchor.days) || 91)), weeks = days / 7, reachDays = days - 3;   // default: 13 weeks; anchor.days = 28 makes a one-month story
   const specs = [];
   roster.forEach(function (a) {
-    const kind = kindOf(a.level), count = Math.round(perWeek[kind] * 13 * (0.9 + rnd() * 0.2));
+    const kind = kindOf(a.level), count = Math.round(perWeek[kind] * weeks * (0.9 + rnd() * 0.2));
     for (let k = 0; k < count; k++) {
       const tpl = pick(SIM_TEMPLATES_[kind]);
-      const reach = rnd() < 0.35 ? 10 : 88;                                                 // over a third of the work is from the last ten days (what is on the desks now)
+      const reach = rnd() < 0.35 ? 10 : reachDays;                                               // over a third of the work is from the last ten days (what is on the desks now)
       let day0 = anchor.m0 - (1 + Math.floor(rnd() * reach)) * DAY;
       while (cal.weekday(day0 + 12 * H) >= 6) day0 -= DAY;                                   // assigned on a working day
       const created = day0 + (8 + rnd() * 7) * H, gap = 3 + Math.floor(rnd() * 5);          // due 3 to 7 days later
@@ -618,10 +627,39 @@ function simPlan_(roster, anchor, cal) {
   return specs.sort(function (x, y) { return x.created - y.created; });
 }
 
+// A small, balanced sample of the plan for a quick demo: `n` tasks from index `from` on, taken in turns from four kinds (overdue, on track, waiting for approval,
+// completed), and inside each kind in turns from the different people who assign (`favourite` first). today = 'yyyy-MM-dd'. Returns the chosen indexes.
+function simPick_(specs, from, n, today, favourite) {
+  const kinds = { overdue: [], ontrack: [], waiting: [], closed: [] };
+  for (let i = from; i < specs.length; i++) {
+    const s = specs[i]; let st = 'open';
+    s.ev.forEach(function (e) { if (e[0] === 'p' && e[3] === 100) st = 'pending'; else if (e[0] === 'back') st = 'open'; else if (e[0] === 'ok') st = 'closed'; });
+    kinds[st === 'closed' ? 'closed' : st === 'pending' ? 'waiting' : s.due < today ? 'overdue' : 'ontrack'].push(i);
+  }
+  const queue = {};
+  Object.keys(kinds).forEach(function (k) {
+    const by = {}, order = [];
+    kinds[k].forEach(function (i) { const a = specs[i].by; if (!by[a]) { by[a] = []; order.push(a); } by[a].push(i); });
+    order.sort(function (x, y) { return (x === favourite ? 0 : 1) - (y === favourite ? 0 : 1); });
+    const out = []; let more = true;
+    while (more) { more = false; order.forEach(function (a) { if (by[a].length) { out.push(by[a].shift()); more = true; } }); }
+    queue[k] = out;
+  });
+  const chosen = []; let more = true;
+  while (chosen.length < n && more) {
+    more = false;
+    ['overdue', 'ontrack', 'waiting', 'closed'].forEach(function (k) { if (chosen.length < n && queue[k].length) { chosen.push(queue[k].shift()); more = true; } });
+  }
+  return chosen.sort(function (x, y) { return x - y; });
+}
+
 function simSchedule_(ms) { ScriptApp.newTrigger('simulateCompany').timeBased().after(ms).create(); }
 function simUnschedule_() { ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'simulateCompany') ScriptApp.deleteTrigger(t); }); }
 
-function simulateCompany(mockBaseUrl) {
+// simulateMonth(): the same story, but only the last 28 days (a demo of one month of work). Pictures come from the MOCK_BASE_URL script property.
+function simulateMonth() { simulateCompany('', 28); }
+
+function simulateCompany(mockBaseUrl, days) {
   const props = PropertiesService.getScriptProperties(), started = Date.now();
   const busy = Number(props.getProperty('SIM_RUN') || 0);
   if (busy && started - busy < 7 * 60000) { Logger.log('Another run is still going (started ' + Math.round((started - busy) / 1000) + ' s ago). Nothing was done.'); return; }
@@ -632,7 +670,7 @@ function simulateCompany(mockBaseUrl) {
   try {
     const mid = new Date(); mid.setHours(0, 0, 0, 0);
     let state = JSON.parse(props.getProperty('SIM_STATE') || 'null');
-    if (!state) state = { anchor: { m0: mid.getTime(), now: Date.now() }, next: 0, ids: [], failed: [], done: false, runs: 0, base: typeof mockBaseUrl === 'string' ? mockBaseUrl : '' };
+    if (!state) state = { anchor: { m0: mid.getTime(), now: Date.now(), days: typeof days === 'number' ? days : 91 }, next: 0, ids: [], failed: [], done: false, runs: 0, base: typeof mockBaseUrl === 'string' ? mockBaseUrl : '' };
     if (state.done) { simUnschedule_(); Logger.log('The simulation is already finished. Run simulationClean to remove it first if you want to start again.'); return; }
     state.runs++;
     if (state.runs > 40) { simUnschedule_(); Logger.log('Stopping: too many runs. Look at simulationStatus().'); return; }
@@ -653,7 +691,7 @@ function simulateCompany(mockBaseUrl) {
     };
     let said = '';
     const env = makeEnv_({ ai: ai, archiveAtNight: false }), core = createCore(env);
-    env.store.init(core.TABLES);
+    prepareStore_(env, core);
     const realAll = env.store.all.bind(env.store);
     // the real accounts, borrowed in memory only: nothing is written to Users or Sessions and no password is needed
     const users = realAll('Users').filter(function (u) { return u.active && !u.isAdmin; }).sort(function (x, y) { return x.id < y.id ? -1 : 1; });
@@ -667,12 +705,18 @@ function simulateCompany(mockBaseUrl) {
       return rows;
     };
     env.now = function () { return clock; };
+    env.notify = function () { return { sent: 0, queued: 0 }; }; env.flushNotify = function () { return { sent: 0 }; };   // invented work must never buzz anybody's real phone
     const out = {}; realAll('Links').forEach(function (l) { if (byId[l.fromId] && byId[l.toId]) (out[l.fromId] = out[l.fromId] || []).push(l.toId); });
     const roster = users.filter(function (u) { return out[u.id]; }).map(function (u) { return { id: u.id, level: level[u.jobTitleId] || 9, targets: out[u.id].slice().sort() }; });
     if (!roster.length) throw new Error('Nobody can assign tasks yet (no arrows in the org chart).');
     const cal = { ymd: function (ms) { return Utilities.formatDate(new Date(ms), tz, 'yyyy-MM-dd'); }, weekday: function (ms) { return Number(Utilities.formatDate(new Date(ms), tz, 'u')); } };
     const specs = simPlan_(roster, anchor, cal);
-    state.total = specs.length; save();
+    state.total = specs.length;
+    if (state.count && !state.only) {                                                       // a quick demo: only a balanced sample of the plan is made
+      const fav = users.filter(function (u) { return u.username === 'amila'; })[0];
+      state.only = simPick_(specs, state.next, state.count, cal.ymd(anchor.now), fav ? fav.id : '');
+    }
+    save();
     const call = function (action, who, params) {
       const r = core.handle(Object.assign({ action: action, token: tok[who] }, params || {}));
       if (!r.ok) throw new Error(action + ' failed: ' + r.error);
@@ -702,6 +746,7 @@ function simulateCompany(mockBaseUrl) {
       state.pending = ''; save();
     }
     for (let i = state.next; i < specs.length; i++) {
+      if (state.only && state.only.indexOf(i) < 0) { state.next = i + 1; continue; }        // not part of the sample
       if (Date.now() - started > 200000) { again = true; break; }
       const s = specs[i];
       try {
@@ -838,12 +883,20 @@ function listModels() {
     .map(function (x) { return x.name.replace('models/', ''); }).join('\n'));
 }
 
+// A newer version of the app adds columns at the END of a table (for example Messages.editedAt). The live app writes the missing header cell by itself the first
+// time it needs it, but `init` refuses a sheet whose header differs and has rows. So the editor tools first add the missing header cells (the same safe step the app
+// takes: only when the existing header is an exact prefix of the new one), then run init.
+function prepareStore_(env, core) {
+  Object.keys(core.TABLES).forEach(function (name) { try { env.store.ensureColumns(name); } catch (e) { Logger.log('ensureColumns(' + name + '): ' + e); } });
+  env.store.init(core.TABLES);
+}
+
 /* ============================== MOCK DATA (for trying the app before real use) ============================== */
 // mockInspect()  Shows who is in the system (names, job titles, arrows, task counts). Changes nothing.
 function mockInspect() {
   const env = makeEnv_({});
   const core = createCore(env);
-  core.TABLES && env.store.init(core.TABLES);
+  core.TABLES && prepareStore_(env, core);
   const users = env.store.all('Users'), titles = env.store.all('JobTitles'), links = env.store.all('Links');
   const t = {}; titles.forEach(function (x) { t[x.id] = x.title + ' (layer ' + x.level + ')'; });
   const u = {}; users.forEach(function (x) { u[x.id] = x.name; });
@@ -1028,7 +1081,7 @@ function mockSeed() {
   const ai = { transcribe: function () { return { english: said, language: 'English', key_points: '' }; },
     summarize: function () { throw new Error('AI is off while seeding'); }, assistant: function () { throw new Error('AI is off while seeding'); }, briefing: function () { throw new Error('AI is off while seeding'); } };
   const env = makeEnv_({ ai: ai, archiveAtNight: false }), core = createCore(env);
-  env.store.init(core.TABLES);
+  prepareStore_(env, core);
   const realAll = env.store.all.bind(env.store);
   const alias = mockAlias_(), people = {}, byName = {}, tok = {}, virtual = [];
   realAll('Users').filter(function (u) { return u.active && !u.isAdmin; }).forEach(function (u) { people[String(u.name).toLowerCase()] = u; });
@@ -1106,7 +1159,7 @@ function mockStatus() {
 function mockClean() {
   const props = PropertiesService.getScriptProperties(), state = JSON.parse(props.getProperty('MOCK_STATE') || 'null');
   if (!state || !state.ids.length) { Logger.log('There is no mock data to remove.'); return; }
-  const env = makeEnv_({}), core = createCore(env); env.store.init(core.TABLES);
+  const env = makeEnv_({}), core = createCore(env); prepareStore_(env, core);
   const ids = {}; state.ids.forEach(function (id) { ids[id] = 1; });
   const trash = function (fileId) { if (fileId) { try { DriveApp.getFileById(fileId).setTrashed(true); } catch (e) { /* already gone */ } } };
   env.store.all('Messages').filter(function (m) { return ids[m.taskId]; }).forEach(function (m) { trash(m.audioFileId); });
@@ -1130,7 +1183,7 @@ function mockClean() {
 // speedTest()  Times the assistant on your real data (as the first active person, without changing anything): whole request, the model
 //              call alone, typed and spoken, so we can see where the waiting goes. Writes nothing.
 function speedTest() {
-  const real = makeAi_(), env = makeEnv_({ ai: real }), core = createCore(env); env.store.init(core.TABLES);   // the same AI chain the app uses (Claude / Groq if they have keys, then Gemini)
+  const real = makeAi_(), env = makeEnv_({ ai: real }), core = createCore(env); prepareStore_(env, core);   // the same AI chain the app uses (Claude / Groq if they have keys, then Gemini)
   Logger.log('AI chain: ' + (prop_('ANTHROPIC_API_KEY') ? 'Claude, ' : '') + (prop_('GROQ_API_KEY') ? 'Groq (' + groqModels_().join(', ') + '), ' : '') + 'Gemini');
   const props = PropertiesService.getScriptProperties(), before = props.getProperty('ASSISTANT_AUDIO_MODEL');
   const realAll = env.store.all.bind(env.store);
@@ -1157,7 +1210,7 @@ function speedTest() {
 
 // speechTest()  Spoken questions through the real AI chain, using two small recordings from the website (read-only, writes nothing).
 function speechTest() {
-  const real = makeAi_(), env = makeEnv_({ ai: real }), core = createCore(env); env.store.init(core.TABLES);
+  const real = makeAi_(), env = makeEnv_({ ai: real }), core = createCore(env); prepareStore_(env, core);
   const realAll = env.store.all.bind(env.store);
   const me = realAll('Users').filter(function (u) { return u.active && !u.isAdmin; })[0], tok = 'speech-' + Utilities.getUuid();
   const virtual = [{ tokenHash: env.sha256Hex('token:' + tok), userId: me.id, expires: 9e15, createdAt: 0, lastSeen: 9e15 }];

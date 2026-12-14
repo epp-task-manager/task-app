@@ -98,6 +98,19 @@ test('simulation plan: a realistic mix - archived, open, late, waiting for appro
   assert.ok(new Set(specs.map((s) => s.title)).size >= 25, 'a good variety of titles');
 });
 
+test('one-month demo (anchor.days = 28): same rules, about a third of the work, some of every kind, and the invented work never sends a phone alert', () => {
+  const month = ctx.simPlan_(JSON.parse(JSON.stringify(roster)), { m0, now, days: 28 }, cal);
+  assert.ok(month.length >= 20 && month.length <= 45, 'tasks: ' + month.length);
+  assert.ok(month[0].created >= m0 - 29 * DAY, 'nothing older than a month');
+  const stateOf = (s) => { let st = 'open'; s.ev.forEach((e) => { if (e[0] === 'p' && e[3] === 100) st = 'pending'; else if (e[0] === 'back') st = 'open'; else if (e[0] === 'ok') st = 'closed'; }); return st; };
+  const closed = month.filter((s) => stateOf(s) === 'closed'), open = month.filter((s) => stateOf(s) !== 'closed');
+  assert.ok(closed.length >= 12, 'completed ' + closed.length);
+  assert.ok(open.some((s) => finishOf(s) === null && dueEnd(s) < now), 'an overdue task');
+  assert.ok(open.some((s) => finishOf(s) === null && dueEnd(s) >= now && s.ev.some((e) => e[0] === 'p')), 'a task that is on track (started, not yet due)');
+  assert.equal(JSON.stringify(plan()), JSON.stringify(ctx.simPlan_(JSON.parse(JSON.stringify(roster)), { m0, now, days: 91 }, cal)), 'the default is still the three-month story');
+  assert.ok(/env\.notify = function \(\) \{ return \{ sent: 0, queued: 0 \}; \}/.test(src), 'the simulator switches alerts off');
+});
+
 test('simulation tools: guarded clean-up, resumable, and nothing in the generic code is company specific', () => {
   assert.ok(/simulationClean\(confirmText\)[\s\S]{0,200}REMOVE THE SIMULATION/.test(src));
   assert.ok(src.includes("'SIM_STATE'") && src.includes('simSchedule_(60000)') && src.includes('SIM_RUN'));
