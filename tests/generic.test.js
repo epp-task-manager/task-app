@@ -12,7 +12,7 @@ const root = path.join(__dirname, '..');
 const privateBranch = fs.existsSync(path.join(root, 'PRIVATE_BRANCH.md'));
 // A company deployment (the `company` branch has a real backend address in docs/js/config.js) may print its own live address in the README.
 const companyBranch = /backendUrl\s*:\s*['"]https/.test(fs.readFileSync(path.join(root, 'docs/js/config.js'), 'utf8'));
-const privatePaths = ['HANDOVER.md', 'ai-memory/', 'private/', 'PRIVATE_BRANCH.md'];
+const privatePaths = ['HANDOVER.md', 'CONVERSATION_LOG.md', 'CONTRIBUTING.md', 'ai-memory/', 'private/', 'PRIVATE_BRANCH.md'];
 const files = [];
 (function walk(dir) {
   fs.readdirSync(dir, { withFileTypes: true }).forEach((e) => {
