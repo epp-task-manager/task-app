@@ -1032,3 +1032,4 @@ h1 { letter-spacing: -.025em; }
 .note.done .note-text { text-decoration: line-through; color: var(--mute); font-weight: 500; }
 .note.saving { opacity: .7; }
 .note-h { font-size: 1.05rem; margin: 1.2rem 0 .5rem; }
+.note.carried { border-left: 3px solid var(--warn); }

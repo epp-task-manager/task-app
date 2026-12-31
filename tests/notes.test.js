@@ -84,3 +84,22 @@ test('if saving to Drive fails, no note is removed and the failure is in the aud
   s.env.archive.saveZip = real;
   assert.equal(s.core.archiveNotes().notes, 1);                                                              // the next run moves it
 });
+
+test('notes are grouped by day: an unfinished note is still open on the next day, a ticked one stays on the day it was done', () => {
+  const s = boot();
+  const a = s.call('addNote', s.ann, { text: 'Send the invoice' }).data.note, b = s.call('addNote', s.ann, { text: 'Phone the driver' }).data.note;
+  s.call('doneNote', s.ann, { id: b.id });
+  let l = s.call('listNotes', s.ann).data;
+  assert.equal(l.today, '2026-12-07');
+  assert.equal(l.open[0].day, '2026-12-07');
+  assert.equal(l.done[0].doneDay, '2026-12-07');
+  s.tick(24 * 3600 * 1000);                                   // the next day: the open note carries over by itself
+  l = s.call('listNotes', s.ann).data;
+  assert.equal(l.today, '2026-12-08');
+  assert.deepEqual(l.open.map((n) => [n.text, n.day]), [['Send the invoice', '2026-12-07']]);
+  assert.equal(l.done[0].doneDay, '2026-12-07');
+  const c = s.call('addNote', s.ann, { text: 'New today' }).data.note;
+  assert.equal(c.day, '2026-12-08');
+  s.call('doneNote', s.ann, { id: a.id });
+  assert.equal(s.call('listNotes', s.ann).data.done.find((n) => n.id === a.id).doneDay, '2026-12-08');
+});

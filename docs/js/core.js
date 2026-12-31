@@ -1775,10 +1775,16 @@ function createCore(env) {
   // A private to-do list for each person: write a note, tick it done, and once a week (Sunday night, notesJob in Setup.gs) the done notes leave the live sheet and go to the
   // person's own folder in Google Drive as one small zip with a readable Notes.txt. Only the owner can see, change or delete a note; nobody else (not even the administrator) can read it.
   const MAX_OPEN_NOTES = 200, MAX_DONE_NOTES = 500;
-  function noteView(n) { return { id: n.id, text: n.text, createdAt: n.createdAt, doneAt: Number(n.doneAt) || 0 }; }
+  // day = the company-time day the note was written, doneDay = the day it was ticked. The app groups by day: a note that is still open on a later day simply shows on
+  // that day's list ("carried over"), so nothing has to be moved or rewritten at midnight.
+  function noteView(n) {
+    const doneAt = Number(n.doneAt) || 0;
+    return { id: n.id, text: n.text, createdAt: n.createdAt, doneAt: doneAt, day: env.formatDate(Number(n.createdAt) || env.now()).slice(0, 10), doneDay: doneAt ? env.formatDate(doneAt).slice(0, 10) : '' };
+  }
   function myNotes(ctx, user) {
     const rows = ctx.rows('Notes').filter(function (n) { return n.userId === user.id; });
     return {
+      today: env.formatDate(env.now()).slice(0, 10),
       open: rows.filter(function (n) { return !n.doneAt; }).sort(function (a, b) { return b.createdAt - a.createdAt; }).map(noteView),           // the newest on top
       done: rows.filter(function (n) { return !!n.doneAt; }).sort(function (a, b) { return b.doneAt - a.doneAt; }).map(noteView)
     };
