@@ -199,7 +199,7 @@
 
   function navModel() {
     const u = S.user, pure = isPureAdmin();
-    const work = pure ? [] : [{ k: 'tasks', href: '#/tasks', label: 'Tasks', ic: 'tasks' }, { k: 'history', href: '#/history', label: 'History', ic: 'history' }];
+    const work = pure ? [] : [{ k: 'tasks', href: '#/tasks', label: 'Tasks', ic: 'tasks' }, { k: 'notes', href: '#/notes', label: 'My notes', ic: 'notes' }, { k: 'history', href: '#/history', label: 'History', ic: 'history' }];
     const admin = u.isAdmin ? [{ k: 'users', href: '#/admin/users', label: 'Users', ic: 'users' }, { k: 'titles', href: '#/admin/titles', label: 'Job titles', ic: 'briefcase' }, { k: 'org', href: '#/admin/org', label: 'Org chart', ic: 'org' }, { k: 'drive', href: '#/admin/drive', label: 'Drive', ic: 'history' }] : [];
     const account = { k: 'account', href: '#/account', label: 'Account', ic: 'user' };
     return { work: work, admin: admin, account: account };
@@ -1176,6 +1176,78 @@
 
   /* ============================== history ============================== */
 
+  /* ---- My notes: a private to-do list. A new note goes on top; "Done" moves it to the completed notes; every Sunday night the completed notes move to the person's Drive folder ---- */
+  function viewNotes() {
+    const input = h('input', { type: 'text', maxlength: 500, placeholder: 'Write a note or a reminder…', 'aria-label': 'New note', enterkeyhint: 'done', autocomplete: 'off' });
+    const openBox = h('div'), doneBox = h('div');
+    let N = { open: [], done: [], today: '' }, loaded = false;
+    const niceDay = function (ymd) { return new Date(ymd + 'T12:00:00Z').toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }); };
+    const isNew = function (n) { return String(n.id).indexOf('tmp') === 0; };               // still being saved: its buttons wait
+    const keepNote = function () { UI.toast('No signal. That change may still arrive: look at the list before doing it again.', 'bad'); };
+    const sortAll = function () { N.open.sort(function (a, b) { return b.createdAt - a.createdAt; }); N.done.sort(function (a, b) { return b.doneAt - a.doneAt; }); };
+    const without = function (n) { N.open = N.open.filter(function (x) { return x !== n; }); N.done = N.done.filter(function (x) { return x !== n; }); };
+    // grouped by day (company time, the server says which day it is): today's list = notes carried over from earlier days (oldest first) + today's own; ticked notes sit under the day they were ticked
+    const dayLabel = function (ymd) {
+      const t = N.today || ymd, y = new Date(new Date(t + 'T12:00:00Z').getTime() - 864e5).toISOString().slice(0, 10);
+      if (ymd === t) return 'Today'; if (ymd === y) return 'Yesterday';
+      return new Date(ymd + 'T12:00:00Z').toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+    };
+    function draw() {
+      UI.clear(openBox); UI.clear(doneBox);
+      const today = N.today || '';
+      const old = N.open.filter(function (n) { return today && n.day && n.day < today; }).sort(function (a, b) { return a.createdAt - b.createdAt; });
+      const fresh = N.open.filter(function (n) { return old.indexOf(n) < 0; });
+      openBox.appendChild(h('h2', { class: 'note-h' }, 'Today', h('span', { class: 'muted small' }, ' ' + (today ? dayLabel(today).replace('Today', '') + niceDay(today) : ''))));
+      if (!N.open.length) openBox.appendChild(UI.emptyState('inbox', loaded ? 'Nothing to remember' : 'Loading…', loaded ? 'Write a note above. What you do not finish today moves on to tomorrow by itself.' : ''));
+      old.concat(fresh).forEach(function (n) {
+        const carried = old.indexOf(n) >= 0;
+        openBox.appendChild(h('div', { class: 'card note' + (isNew(n) ? ' saving' : '') + (carried ? ' carried' : '') },
+          h('div', { class: 'note-body' }, h('div', { class: 'note-text' }, n.text), h('div', { class: 'muted small' }, carried ? 'Carried over from ' + dayLabel(n.day) : UI.date(n.createdAt))),
+          h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Delete this note', title: 'Delete', disabled: isNew(n), onclick: function () { remove(n); } }, icon('trash', 18)),
+          h('button', { type: 'button', class: 'btn small primary', 'aria-label': 'Mark this note as done', disabled: isNew(n), onclick: function () { setDone(n, true); } }, icon('check', 16), 'Done')));
+      });
+      if (N.done.length) {
+        let last = null;
+        N.done.forEach(function (n) {
+          const d = n.doneDay || today;
+          if (d !== last) { last = d; doneBox.appendChild(h('h2', { class: 'note-h' }, 'Done · ' + dayLabel(d))); }
+          doneBox.appendChild(h('div', { class: 'card note done' },
+            h('div', { class: 'note-body' }, h('div', { class: 'note-text' }, n.text), h('div', { class: 'muted small' }, 'Done ' + UI.date(n.doneAt))),
+            h('button', { type: 'button', class: 'btn small', 'aria-label': 'Put this note back on the to-do list', onclick: function () { setDone(n, false); } }, 'Put back')));
+        });
+        doneBox.appendChild(h('p', { class: 'muted small', style: 'text-align:center;margin:.6rem 0 1rem' }, 'Every Sunday night the completed notes move to your folder in Google Drive and leave the app.'));
+      }
+    }
+    function add() {
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      const tmp = { id: 'tmp' + Date.now(), text: text, createdAt: Date.now(), doneAt: 0, day: N.today, doneDay: '' };
+      N.open.unshift(tmp); draw();
+      save(function () { return Api.call('addNote', { text: text }); }, function () { without(tmp); input.value = text; draw(); }, keepNote)
+        .then(function (r) { Object.assign(tmp, r.note); draw(); }, function () { /* already shown */ });
+    }
+    function setDone(n, done) {
+      const was = n.doneAt;
+      n.doneAt = done ? Date.now() : 0; n.doneDay = done ? N.today : '';
+      without(n); (done ? N.done : N.open).push(n); sortAll(); draw();
+      save(function () { return Api.call('doneNote', { id: n.id, done: done }); }, function () { n.doneAt = was; n.doneDay = was ? N.today : ''; without(n); (was ? N.done : N.open).push(n); sortAll(); draw(); }, keepNote)
+        .catch(function () { /* put back, and said so */ });
+    }
+    async function remove(n) {
+      if (!(await UI.confirm('Delete this note?', '"' + n.text + '" will be erased.', 'Delete', 'danger'))) return;
+      without(n); draw();
+      save(function () { return Api.call('deleteNote', { id: n.id }); }, function () { N.open.push(n); sortAll(); draw(); }, keepNote).catch(function () { /* put back, and said so */ });
+    }
+    input.addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.repeat) { e.preventDefault(); add(); } });
+    S.peek = function () { return { draft: input.value }; };
+    shell(h('div', null, h('div', { class: 'page-head' }, h('div', null, h('h1', null, 'My notes'), h('p', { class: 'sub' }, 'Your own to-do list for the day. Only you can see it. Tick Done as you finish things; what is left moves on to tomorrow.'))),
+      h('div', { class: 'note-add' }, input, h('button', { type: 'button', class: 'btn primary', onclick: add }, icon('plus', 18), 'Add')), openBox, doneBox), 'notes');
+    draw();
+    swr('notes', 'listNotes', {}, function (r) { if (S.writes) return; N = r; loaded = true; draw(); })
+      .then(function (r) { if (!loaded && !S.writes) { N = r; loaded = true; draw(); } }, function (e) { UI.clear(openBox); openBox.appendChild(errBox(e)); });
+  }
+
   function viewHistory() {
     const q = h('input', { type: 'search', placeholder: 'Search closed tasks by title, person or summary…', 'aria-label': 'Search history', value: S.histQ }); S.histQ = '';   // (the assistant may have filled it in)
     // the same groups as the task list (all / assigned to me / assigned by me) and the day it was completed; remembered while you move around, fresh for each person
@@ -1782,6 +1854,7 @@
         if (p[1] === 'org') return adminOnly(viewOrg);
         if (p[1] === 'drive') return adminOnly(viewDrive);
         return go('#/tasks');
+      case 'notes': return isPureAdmin() ? go('#/tasks') : viewNotes();
       case 'account': return viewAccount();
       default: return go('#/tasks');
     }

@@ -1022,3 +1022,14 @@ h1 { letter-spacing: -.025em; }
 .lp.pressing { transform: scale(.985); transition: transform .15s ease; }
 .sheet-list { display: grid; gap: .55rem; }
 .sheet-list .btn { justify-content: center; gap: .5rem; }
+
+/* My notes */
+.note-add { display: flex; gap: .5rem; margin-bottom: .9rem; }
+.note-add input { flex: 1; min-width: 0; }
+.note { display: flex; align-items: center; gap: .6rem; padding: .8rem 1rem; margin-bottom: .6rem; }
+.note-body { flex: 1; min-width: 0; display: grid; gap: .15rem; }
+.note-text { overflow-wrap: anywhere; white-space: pre-wrap; font-weight: 600; }
+.note.done .note-text { text-decoration: line-through; color: var(--mute); font-weight: 500; }
+.note.saving { opacity: .7; }
+.note-h { font-size: 1.05rem; margin: 1.2rem 0 .5rem; }
+.note.carried { border-left: 3px solid var(--warn); }

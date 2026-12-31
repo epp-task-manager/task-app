@@ -57,7 +57,7 @@ const HISTORY_COLUMNS = ['Archive ID', 'Completed', 'Started', 'Due date', 'Days
 const HISTORY_KEEP_DAYS = 365;
 
 const LIMITS = {
-  name: 80, title: 120, description: 2000, text: 4000, transcript: 8000, note: 300,
+  name: 80, title: 120, description: 2000, text: 4000, transcript: 8000, note: 300, myNote: 500,
   maxAssignees: 20, maxAudioB64: 6000000, maxWavB64: 9000000, maxVoiceSecs: 150, maxLinks: 3000,
   bio: 300, photo: 20000,  // photo = a small square JPEG as a data: URL (the browser shrinks it to about 128 px before sending)
   maxFileB64: 14000000,    // about 10 MB of file (base64 text is 4/3 bigger)
@@ -93,6 +93,7 @@ const TABLES = {
   Briefings:    { key: 'userId', cols: { userId: 's', sig: 's', at: 'n', data: 'j' } },                                                               // the last home-page overview made for each person
   ArchiveIndex: { key: 'id', cols: { id: 's', title: 's', creatorId: 's', creatorName: 's', assigneeNames: 's', participantIds: 'j', createdAt: 'n', closedAt: 'n', storage: 's', path: 's', fileId: 's', summaryText: 's', messageCount: 'n', folderId: 's', purpose: 's', fileCount: 'n', archiveNo: 'n', docs: 'j', dueDate: 's', note: 's' } },
   PushSubs:     { key: 'id', cols: { id: 's', userId: 's', endpoint: 's', p256dh: 's', auth: 's', label: 's', createdAt: 'n', lastOk: 'n', lastError: 's' } },   // one row per phone/computer that gets notifications
+  Notes:        { key: 'id', cols: { id: 's', userId: 's', text: 's', createdAt: 'n', doneAt: 'n' } },                                                              // each person's private notes; done ones move to their Drive folder every week
   NotifyPrefs:  { key: 'userId', cols: { userId: 's', data: 'j' } },                                                                                       // what each person wants to be told about
   AuditLog:     { key: 'id', cols: { id: 's', at: 'n', userId: 's', action: 's', detail: 's' } }
 };
@@ -1769,6 +1770,74 @@ function createCore(env) {
     return out;
   }
 
+  /* ============================== my notes ============================== */
+  // A private to-do list for each person: write a note, tick it done, and once a week (Sunday night, notesJob in Setup.gs) the done notes leave the live sheet and go to the
+  // person's own folder in Google Drive as one small zip with a readable Notes.txt. Only the owner can see, change or delete a note; nobody else (not even the administrator) can read it.
+  const MAX_OPEN_NOTES = 200, MAX_DONE_NOTES = 500;
+  // day = the company-time day the note was written, doneDay = the day it was ticked. The app groups by day: a note that is still open on a later day simply shows on
+  // that day's list ("carried over"), so nothing has to be moved or rewritten at midnight.
+  function noteView(n) {
+    const doneAt = Number(n.doneAt) || 0;
+    return { id: n.id, text: n.text, createdAt: n.createdAt, doneAt: doneAt, day: env.formatDate(Number(n.createdAt) || env.now()).slice(0, 10), doneDay: doneAt ? env.formatDate(doneAt).slice(0, 10) : '' };
+  }
+  function myNotes(ctx, user) {
+    const rows = ctx.rows('Notes').filter(function (n) { return n.userId === user.id; });
+    return {
+      today: env.formatDate(env.now()).slice(0, 10),
+      open: rows.filter(function (n) { return !n.doneAt; }).sort(function (a, b) { return b.createdAt - a.createdAt; }).map(noteView),           // the newest on top
+      done: rows.filter(function (n) { return !!n.doneAt; }).sort(function (a, b) { return b.doneAt - a.doneAt; }).map(noteView)
+    };
+  }
+  function ownNote(ctx, user, id) {
+    const n = ctx.rows('Notes').filter(function (x) { return x.id === String(id || '') && x.userId === user.id; })[0];
+    if (!n) throw fail('NOT_FOUND', 'Note not found');
+    return n;
+  }
+  A.listNotes = { run: function (ctx, user) { return myNotes(ctx, user); } };
+  A.addNote = { run: function (ctx, user, req) {
+    const text = str(req.text, 'The note', LIMITS.myNote);
+    return ctx.write(function () {
+      if (ctx.rows('Notes').filter(function (n) { return n.userId === user.id && !n.doneAt; }).length >= MAX_OPEN_NOTES) throw fail('VALIDATION', 'You have ' + MAX_OPEN_NOTES + ' open notes. Mark some as done first.');
+      const row = insert(ctx, 'Notes', { id: newId('N'), userId: user.id, text: text, createdAt: env.now(), doneAt: 0 });
+      return { note: noteView(row) };
+    });
+  } };
+  // done: true (default) = click as done; false = put it back among the open notes (possible until the weekly move to Drive)
+  A.doneNote = { run: function (ctx, user, req) {
+    return ctx.write(function () {
+      const n = ownNote(ctx, user, req.id), done = req.done !== false;
+      if (done && !n.doneAt && ctx.rows('Notes').filter(function (x) { return x.userId === user.id && x.doneAt; }).length >= MAX_DONE_NOTES) throw fail('VALIDATION', 'Too many finished notes are waiting to move to Drive. Try again after Sunday.');
+      return { note: noteView(update(ctx, 'Notes', n.id, { doneAt: done ? (n.doneAt || env.now()) : 0 })) };
+    });
+  } };
+  A.deleteNote = { run: function (ctx, user, req) {
+    return ctx.write(function () { const n = ownNote(ctx, user, req.id); removeWhere(ctx, 'Notes', function (x) { return x.id === n.id; }); return { deleted: true, id: n.id }; });
+  } };
+
+  // The weekly move (Sunday night): for each person, every note marked done is written to ONE zip in their own Drive folder (EPP_Task_Manager/<name>/My notes - <date>.zip, a Notes.txt
+  // inside), and only after the zip was saved and checked are those notes removed from the live sheet. A failure leaves every note where it is (tried again next week, or by running
+  // notesJob by hand) and is written to the audit log. A note put back among the open ones while the zip was being made stays live.
+  function archiveNotes() {
+    const ctx = makeCtx(), out = { people: 0, notes: 0, failed: 0 }, users = usersById(ctx), by = {};
+    ctx.rows('Notes').forEach(function (n) { if (n.doneAt && users[n.userId]) (by[n.userId] = by[n.userId] || []).push(n); });
+    Object.keys(by).forEach(function (uid) {
+      const list = by[uid].sort(function (a, b) { return a.doneAt - b.doneAt; }), person = niceName(users[uid].name, 60), day = env.formatDate(env.now()).slice(0, 10);
+      try {
+        const lines = ['My notes - ' + users[uid].name, 'Finished notes moved out of the app on ' + day + ' (' + list.length + ').', ''];
+        list.forEach(function (n) { lines.push('[x] ' + String(n.text).replace(/\s*\n\s*/g, ' / ') + '   (written ' + env.formatDate(n.createdAt) + ', done ' + env.formatDate(n.doneAt) + ')'); });
+        env.archive.saveZip({ person: person, zipName: 'My notes - ' + day + '.zip', files: [{ name: 'Notes.txt', content: lines.join('\r\n') + '\r\n', mime: 'text/plain' }], moves: [], trashIds: [] });
+        const ids = {}; list.forEach(function (n) { ids[n.id] = 1; });
+        const removed = ctx.write(function () { return removeWhere(ctx, 'Notes', function (n) { return ids[n.id] && n.doneAt; }); });
+        out.people++; out.notes += removed;
+        ctx.write(function () { audit(ctx, null, 'notes.archive', person + ': ' + removed); });
+      } catch (e) {
+        out.failed++; env.log('moving the notes of ' + person + ' failed: ' + (e && e.message || e));
+        try { ctx.write(function () { audit(ctx, null, 'notes.archive.failed', person + ': ' + clip(String(e && e.message || e), 200)); }); } catch (x) { /* only a log line */ }
+      }
+    });
+    return out;
+  }
+
   /* ============================== push notifications ============================== */
   // Alerts to people's phones and computers (Web Push). Core only decides WHO is told WHAT; env.notify(payload, recipients) delivers it (encrypts, sends, drops
   // devices that no longer exist) and tells how many arrived. Telling people never breaks what they did: every call here is wrapped, a failure is only logged.
@@ -2034,7 +2103,7 @@ function createCore(env) {
       out.Links = removeWhere(ctx, 'Links', function () { return true; });
       out.LinkVersions = removeWhere(ctx, 'LinkVersions', function () { return true; });
       out.DriveAccess = removeWhere(ctx, 'DriveAccess', function () { return true; });
-      ['Profiles', 'NotifyPrefs', 'Sessions', 'PushSubs'].forEach(function (t) { out[t] = removeWhere(ctx, t, others); });
+      ['Profiles', 'NotifyPrefs', 'Sessions', 'PushSubs', 'Notes'].forEach(function (t) { out[t] = removeWhere(ctx, t, others); });
       audit(ctx, null, 'users.cleanStart', JSON.stringify(out) + ' (kept ' + keep.username + ')');
       return out;
     });
@@ -2055,7 +2124,7 @@ function createCore(env) {
     });
   }
 
-  return { handle: handle, setup: setup, maintenance: maintenance, issueTempPasswords: issueTempPasswords, resetToDefault: resetToDefault, removeAllAccountsExcept: removeAllAccountsExcept, addAdminAccount: addAdminAccount, archiveWaiting: archiveWaiting, dailyDigest: dailyDigest, TABLES: TABLES, _renderConversationText: renderConversationText, _renderSummaryText: renderSummaryText };
+  return { handle: handle, setup: setup, maintenance: maintenance, issueTempPasswords: issueTempPasswords, resetToDefault: resetToDefault, removeAllAccountsExcept: removeAllAccountsExcept, addAdminAccount: addAdminAccount, archiveWaiting: archiveWaiting, archiveNotes: archiveNotes, dailyDigest: dailyDigest, TABLES: TABLES, _renderConversationText: renderConversationText, _renderSummaryText: renderSummaryText };
 }
 
 if (typeof module !== 'undefined' && module.exports) module.exports = { createCore: createCore, TABLES: TABLES, LIMITS: LIMITS, HISTORY_COLUMNS: HISTORY_COLUMNS };
