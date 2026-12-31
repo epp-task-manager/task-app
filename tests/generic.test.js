@@ -10,6 +10,8 @@ const root = path.join(__dirname, '..');
 // The PRIVATE repo's `source` branch carries a marker file and extra private folders (handover, AI memory, QR code, portfolio tool); they may name real addresses.
 // On `main` / `company` the marker does not exist, so the same folders would fail this test there (they must never reach the public repo).
 const privateBranch = fs.existsSync(path.join(root, 'PRIVATE_BRANCH.md'));
+// A company deployment (the `company` branch has a real backend address in docs/js/config.js) may print its own live address in the README.
+const companyBranch = /backendUrl\s*:\s*['"]https/.test(fs.readFileSync(path.join(root, 'docs/js/config.js'), 'utf8'));
 const privatePaths = ['HANDOVER.md', 'ai-memory/', 'private/', 'PRIVATE_BRANCH.md'];
 const files = [];
 (function walk(dir) {
@@ -25,6 +27,7 @@ test('generic code: no real site or backend address, no keys', () => {
   files.forEach((f) => {
     const rel = path.relative(root, f).split(path.sep).join('/');
     if (rel === 'docs/js/config.js' || rel === 'HANDOVER.md' || rel.startsWith('tests/')) return;
+    if (companyBranch && rel === 'README.md') return;
     if (privateBranch && privatePaths.some((x) => rel === x || rel.startsWith(x))) return;   // (HANDOVER.md stays out of git on purpose)        // config.js is where a deployment puts its backend address (empty in main)
     const text = fs.readFileSync(f, 'utf8');
     (text.match(/https?:\/\/[a-z0-9-]+\.github\.io\/[^\s'")]*/gi) || []).forEach((u) => { if (!/<account>|<user>|your-/.test(u)) bad.push(rel + ': ' + u); });
