@@ -390,7 +390,7 @@ function createEppFolders() {
 // full copy of the database sheet in the Backups folder. Files and folders are moved to the Drive trash (Drive empties it after 30 days), never
 // deleted for good. The company folder (EPP_Task_Manager) itself stays; person folders inside it, and any folder that was deleted, are made again by the app when needed.
 const WIPE_PHRASE_ = 'DELETE ALL TASKS AND ARCHIVES';
-const WIPE_TABLES_ = ['Tasks', 'Messages', 'Reads', 'Attachments', 'Briefings', 'ArchiveIndex', 'AuditLog'];
+const WIPE_TABLES_ = ['Tasks', 'Messages', 'Reads', 'Attachments', 'Briefings', 'ArchiveIndex', 'AuditLog', 'Notes'];
 function wipeWorkData(confirmText) {
   if (confirmText !== WIPE_PHRASE_) throw new Error('Nothing was deleted. To clear all tasks, messages, files and history call wipeWorkData("' + WIPE_PHRASE_ + '"). Job titles, user accounts, the org chart, profiles and settings are kept.');
   const props = PropertiesService.getScriptProperties(), env = makeEnv_({});
@@ -421,7 +421,7 @@ function wipeWorkData(confirmText) {
     while (fo.hasNext()) { fo.next().setTrashed(true); loosePieces++; }
   });
   eppItems += loosePieces;
-  props.deleteProperty('MOCK_STATE');
+  ['MOCK_STATE', 'SIM_STATE', 'SIM_RUN', 'NOTIFY_QUEUE'].forEach(function (k) { props.deleteProperty(k); });
   env.store.insert('AuditLog', { id: 'Awipe' + Utilities.getUuid().replace(/-/g, '').slice(0, 8), at: Date.now(), userId: '', action: 'data.wipe', detail: JSON.stringify(rows) });
   Logger.log('Rows removed: ' + JSON.stringify(rows) + '. Files moved to the Drive trash: ' + files + '. Items moved out of the EPP folder: ' + eppItems + '.');
   Logger.log('Kept: job titles, user accounts, the org chart, profiles, settings and sign-ins.');
