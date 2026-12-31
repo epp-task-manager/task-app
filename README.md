@@ -1,5 +1,10 @@
 # Task Manager - assign work, follow it, talk about it (with an AI companion)
 
+> **Live app:** https://epp-task-manager.github.io/task-app/  
+> **Install on a phone:** https://epp-task-manager.github.io/task-app/install.html (scan the QR code below, or print `docs/qr.html`)
+>
+> <img src="docs/install-qr.svg" alt="QR code to install the app" width="180">
+
 A small internal app for a management team of about 20 people. Managers assign work down an org pyramid, people report progress with one slider,
 everyone on a task shares one conversation (text, voice, photos, files), finished work is approved by the manager and archived, and a floating
 **AI assistant** that sees the same screen as you answers questions, finds things, and prepares actions for you to approve.
